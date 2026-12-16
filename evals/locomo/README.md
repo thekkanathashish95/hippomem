@@ -1,0 +1,62 @@
+# LoCoMo benchmark for hippomem
+
+This folder runs hippomem on the [LoCoMo](https://github.com/snap-research/locomo) benchmark (10 long, multi-session conversations between two people, 1,986 questions). It reports LLM-judge accuracy and token F1 per question category, the tokens and cost spent, and a **full-context baseline**: the same questions answered with the whole conversation in the prompt.
+
+## Quick start (smoke run, about $2 and under an hour)
+
+```bash
+pip install -e ".[dev]"
+export OPENROUTER_API_KEY=sk-or-...
+
+# 1. Check the key, the embeddings and the models on 3 turn pairs (costs about a cent)
+python -m evals.locomo.run_locomo preflight
+
+# 2. Smoke run: conv-26 + conv-49, 308 questions, all four categories
+caffeinate -i python -m evals.locomo.run_locomo run --run smoke-deepseek --convs smoke
+```
+
+`caffeinate -i` keeps a Mac awake until the command finishes. The results go to `evals/locomo/runs/smoke-deepseek/report.md`.
+
+The run can be resumed. If it stops for any reason, run the same command again and it picks up from the last finished turn or question.
+
+## Full run (all 10 conversations, 1,540 questions)
+
+```bash
+caffeinate -i python -m evals.locomo.run_locomo run --run full-deepseek --convs all
+```
+
+## What it does
+
+1. **Ingest.** Each conversation gets its own SQLite database and FAISS folder. Turns are paired as (user, assistant) inside each session. For each pair the harness calls `decode()` and then `encode()`, like a real app. Without a decode result, encode always takes the cold-start path. Each LoCoMo session becomes a hippomem session. `consolidate()` runs once at the end of each conversation. Conversations ingest in parallel (`--concurrency`, default 10).
+2. **Answer.** For every question, `decode()` runs in a fresh session and returns hippomem's context. The answer model then answers from that context in a short phrase. The full-context baseline answers the same questions with the whole transcript instead.
+3. **Judge.** A separate judge model marks each answer CORRECT or WRONG. The judge is generous on wording and strict on facts, close to the Mem0 LoCoMo judge. Token F1 is computed too, to compare with older runs.
+4. **Report.** `report.md` has accuracy per category for hippomem and for full context, and tokens and cost per stage. hippomem's own calls are read from its call log, which the harness keeps (`inspector_ttl_days=0`).
+
+## Choices that affect the score
+
+- **Dates.** hippomem stamps memories with the wall clock and has no way to take a past timestamp, so every message is prefixed with its session date, for example `[1:56 pm on 8 May, 2023] Caroline: ...`. Recency decay still runs on wall-clock time, so a year of chat ingested in an hour decays differently from real use.
+- **Two speakers.** LoCoMo is two people talking, and hippomem expects a user and an assistant. The first turn of each pair plays the user and the second plays the assistant. Names stay in the text. Self memory is built for whoever is in the user slot, so it mixes both people. Use `--no-self-memory` to compare.
+- **Photos.** Photo turns carry their caption as text: `[shares a photo: ...]`.
+- **Categories.** Categories 1 to 4 run by default: 1 multi-hop (282), 2 temporal (321), 3 open-domain (96) and 4 single-hop (841). Category 5 (adversarial, 446) is skipped, as in most published results. The numbering follows the Mem0 evaluation, and several papers label these categories differently.
+
+## Defaults and options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--model` | `deepseek/deepseek-v4.1-flash` | Model for hippomem's own calls |
+| `--answer-model` | same as `--model` | Model that answers the questions |
+| `--judge-model` | `openai/gpt-5.6-luna` | Judge |
+| `--embedding-model` | `openai/text-embedding-3-small` | Must return 1536 dimensions |
+| `--base-url` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint |
+| `--convs` | `smoke` | `smoke`, `all`, or ids such as `conv-26,conv-30` |
+| `--price-in`, `--price-out` | `0.05`, `0.48` | USD per 1M tokens, used for the cost estimate |
+| `--max-pairs`, `--max-questions` | none | Cut the run short for testing |
+| `--skip-full-context` | off | Skip the baseline |
+| `--no-consolidate`, `--no-self-memory` | off | Ablations |
+
+The steps can also be run one at a time: `ingest`, `answer`, `judge`, `report`.
+
+## Troubleshooting
+
+- **Preflight says hippomem logged errors.** This usually means the model rejected hippomem's strict JSON-schema output. Try another `--model`, for example `openai/gpt-oss-120b`, `anthropic/claude-haiku-5.5` or `openai/gpt-5.6-luna`, and update `--price-in` and `--price-out` to match it.
+- **Embeddings fail.** Check that `--embedding-model` exists on your provider. On OpenAI directly, it is `text-embedding-3-small`.
