@@ -127,3 +127,38 @@ def test_end_to_end_offline(tmp_path, monkeypatch):
          patch.object(scoring.ChatClient, "complete_full", fake_complete):
         run_locomo.main(["run", "--run", "t", "--convs", "conv-x"])
     assert len(run_locomo.read_jsonl(rdir / "answers_hippomem.jsonl")) == 2
+
+
+def test_repair_reanswers_empty_from_saved_context(tmp_path, monkeypatch):
+    data = tmp_path / "locomo10.json"
+    data.write_text(json.dumps(RAW))
+    monkeypatch.setattr(run_locomo, "DATA_PATH", data)
+    monkeypatch.setattr(run_locomo, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    rdir = tmp_path / "runs" / "r"
+    rdir.mkdir(parents=True)
+    (rdir / "config.json").write_text(json.dumps({"convs": ["conv-x"]}))
+    base = {"conv_id": "conv-x", "category": 4, "question": "What is Ann's dog called?", "gold": "Rex"}
+    run_locomo.write_jsonl(rdir / "answers_hippomem.jsonl", [
+        {**base, "qid": "a", "prediction": "", "context": "Ann has a beagle called Rex."},
+        {**base, "qid": "b", "prediction": "Rex", "context": "Ann has a beagle called Rex."},
+    ])
+    run_locomo.write_jsonl(rdir / "judged_hippomem.jsonl", [
+        {**base, "qid": "a", "prediction": "", "judge": False, "f1": 0.0},
+        {**base, "qid": "b", "prediction": "Rex", "judge": True, "f1": 1.0},
+    ])
+    seen = []
+
+    def fake_complete(self, system, user, max_tokens=2000):
+        seen.append(user)
+        if system == scoring.JUDGE_SYSTEM:
+            return '{"label": "CORRECT"}', {}
+        return "Rex", {}
+
+    with patch.object(scoring.ChatClient, "complete_full", fake_complete):
+        assert run_locomo.main(["repair", "--run", "r"]) == 0
+    answers = {r["qid"]: r for r in run_locomo.read_jsonl(rdir / "answers_hippomem.jsonl")}
+    assert answers["a"]["prediction"] == "Rex" and answers["a"]["repaired"]
+    assert any("beagle called Rex" in u for u in seen)  # used the saved context, no decode
+    judged = {r["qid"]: r for r in run_locomo.read_jsonl(rdir / "judged_hippomem.jsonl")}
+    assert judged["a"]["judge"] is True and judged["b"]["judge"] is True

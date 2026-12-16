@@ -294,7 +294,7 @@ def judge(rdir: Path, mode: str, args, client: scoring.ChatClient) -> None:
         if a["prediction"]:
             try:
                 raw, usage = client.complete_full(scoring.JUDGE_SYSTEM, scoring.JUDGE_USER.format(
-                    question=a["question"], gold=a["gold"], generated=a["prediction"]), max_tokens=150)
+                    question=a["question"], gold=a["gold"], generated=a["prediction"]), max_tokens=1000)
                 verdict = scoring.parse_judge(raw)
             except RuntimeError as e:
                 log.error("judge failed for %s: %s", a["qid"], e)
@@ -307,6 +307,55 @@ def judge(rdir: Path, mode: str, args, client: scoring.ChatClient) -> None:
         for row in pool.map(one, todo):
             append_jsonl(out_path, row)
     log.info("%s: judged %d answers", mode, len(todo))
+
+
+# ── Repair: redo empty answers and missing verdicts without re-ingesting ─────
+
+
+def write_jsonl(path: Path, rows: List[Dict]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tmp.replace(path)
+
+
+def repair(convs: List[ds.Conversation], rdir: Path, args, client: scoring.ChatClient) -> Dict[str, int]:
+    """Re-answer questions whose saved answer is empty, using the saved hippomem context
+    (no new decode) or the transcript, and drop their verdicts so judge() redoes them.
+    Verdicts the judge could not parse are dropped and redone too."""
+    transcripts = {c.conv_id: ds.transcript(c) for c in convs}
+    fixed: Dict[str, int] = {}
+    for mode in ("hippomem", "full-context"):
+        path = rdir / f"answers_{mode}.jsonl"
+        rows = read_jsonl(path)
+        empty = [r for r in rows if not r.get("prediction")]
+
+        def one(r):
+            if mode == "hippomem":
+                context = r.get("context") or "(no memories found)"
+                system, user = scoring.ANSWER_SYSTEM, scoring.ANSWER_USER.format(context=context, question=r["question"])
+            else:
+                system = scoring.FULL_CONTEXT_SYSTEM
+                user = scoring.FULL_CONTEXT_USER.format(context=transcripts.get(r["conv_id"], ""), question=r["question"])
+            try:
+                pred, usage = client.complete_full(system, user)
+            except RuntimeError as e:
+                log.error("re-answer failed for %s: %s", r["qid"], e)
+                return r
+            return {**r, "prediction": pred, "answer_usage": usage, "repaired": True}
+
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            redone = {r["qid"]: r for r in pool.map(one, empty)}
+        if redone:
+            write_jsonl(path, [redone.get(r["qid"], r) for r in rows])
+        judged_path = rdir / f"judged_{mode}.jsonl"
+        judged = read_jsonl(judged_path)
+        keep = [j for j in judged if j["qid"] not in redone and j.get("judge") is not None]
+        if len(keep) != len(judged):
+            write_jsonl(judged_path, keep)
+        fixed[mode] = sum(1 for r in redone.values() if r.get("prediction"))
+        log.info("%s: %d empty answers, %d now answered; %d verdicts to redo", mode, len(empty),
+                 fixed[mode], len(judged) - len(keep))
+    return fixed
 
 
 # ── Usage, cost and report ───────────────────────────────────────────────────
@@ -387,6 +436,16 @@ def report(rdir: Path, args) -> str:
         f = cell("full-context", name)
         label = f"**{name}**" if name == "overall" else name
         lines.append(f"| {label} | {n} | {h[0]} | {h[1]} | {f[0]} | {f[1]} |")
+
+    empties = []
+    for mode in ("hippomem", "full-context"):
+        s = per_mode.get(mode)
+        if s:
+            o = s["overall"]
+            empties.append(f"{mode}: {o['empty_answers']} empty answers, {o['unjudged']} unreadable verdicts")
+    if empties:
+        lines += ["", "Answer quality checks: " + "; ".join(empties) + ". Empty answers count as wrong; "
+                  "`repair` redoes them from saved context."]
 
     # Usage and cost
     hm = hippomem_usage(rdir)
@@ -484,7 +543,7 @@ async def preflight(args) -> int:
         a = answer_client.complete("Reply with one word.", "Say OK.")
         print(f"Answer model OK: {answer_client.model} -> {a!r}")
         j = judge_client.complete(scoring.JUDGE_SYSTEM, scoring.JUDGE_USER.format(
-            question="What colour is the sky?", gold="blue", generated="It is blue"), max_tokens=150)
+            question="What colour is the sky?", gold="blue", generated="It is blue"), max_tokens=1000)
         print(f"Judge model OK: {judge_client.model} -> {scoring.parse_judge(j)}")
     except RuntimeError as e:
         print("FAIL:", e)
@@ -541,7 +600,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("download", help="Download locomo10.json")
     common(sub.add_parser("preflight", help="Check keys and models on 3 turn pairs (~1 cent)"), needs_run=False)
     for name, help_ in (("run", "ingest + answer + judge + report"), ("ingest", "load conversations into hippomem"),
-                        ("answer", "answer questions"), ("judge", "grade answers"), ("report", "write report.md")):
+                        ("answer", "answer questions"), ("judge", "grade answers"), ("report", "write report.md"),
+                        ("repair", "re-answer empty answers from saved context, re-judge, report (no re-ingest)")):
         common(sub.add_parser(name, help=help_))
     return p
 
@@ -554,14 +614,17 @@ async def main_async(args) -> int:
         return await preflight(args)
 
     rdir = run_dir(args.run)
-    convs = load_conversations(args.convs)
     cfg = read_json(rdir / "config.json", {})
+    if args.command in ("repair", "judge", "report") and cfg.get("convs"):
+        args.convs = ",".join(cfg["convs"])  # follow-up steps reuse the run's own conversations
+    convs = load_conversations(args.convs)
     cfg.update({"model": args.model, "answer_model": args.answer_model or args.model,
                 "judge_model": args.judge_model, "embedding_model": args.embedding_model,
                 "convs": [c.conv_id for c in convs], "categories": args.categories})
     write_json(rdir / "config.json", cfg)
 
-    steps = ["ingest", "answer", "judge", "report"] if args.command == "run" else [args.command]
+    steps = {"run": ["ingest", "answer", "judge", "report"],
+             "repair": ["repair", "judge", "report"]}.get(args.command, [args.command])
     try:
         if "ingest" in steps:
             pairs = sum(len(ds.build_pairs(c)) for c in convs)
@@ -575,6 +638,10 @@ async def main_async(args) -> int:
                 client = scoring.ChatClient(api_key(), args.base_url, args.answer_model or args.model)
                 answer_full_context(convs, rdir, args, client)
                 add_usage(rdir, "answer (full-context baseline)", client.usage)
+        if "repair" in steps:
+            client = scoring.ChatClient(api_key(), args.base_url, args.answer_model or args.model)
+            repair(convs, rdir, args, client)
+            add_usage(rdir, "re-answer (repair)", client.usage)
         if "judge" in steps:
             client = scoring.ChatClient(api_key(), args.base_url, args.judge_model)
             for mode in ("hippomem", "full-context"):

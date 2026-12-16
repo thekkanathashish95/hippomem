@@ -132,10 +132,10 @@ class ChatClient:
         self.max_retries = max_retries
         self.usage = Usage()
 
-    def complete(self, system: str, user: str, max_tokens: int = 200) -> str:
+    def complete(self, system: str, user: str, max_tokens: int = 2000) -> str:
         return self.complete_full(system, user, max_tokens)[0]
 
-    def complete_full(self, system: str, user: str, max_tokens: int = 200) -> Tuple[str, Dict]:
+    def complete_full(self, system: str, user: str, max_tokens: int = 2000) -> Tuple[str, Dict]:
         """Returns (text, usage dict) for one call."""
         payload = {
             "model": self.model,
@@ -164,7 +164,13 @@ class ChatClient:
                 self.usage.add(usage)
                 choices = data.get("choices") or [{}]
                 text = (choices[0].get("message", {}).get("content") or "").strip()
-                return text, {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "cost")}
+                info = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "cost")}
+                info["finish_reason"] = choices[0].get("finish_reason")
+                if not text and attempt < self.max_retries:
+                    # Reasoning models can spend the whole token budget thinking and return no answer.
+                    payload["max_tokens"] = int(payload["max_tokens"]) * 2
+                    raise ValueError(f"empty content (finish_reason={info['finish_reason']})")
+                return text, info
             except (requests.RequestException, ValueError) as e:
                 last_exc = e
                 if attempt < self.max_retries:
@@ -185,6 +191,7 @@ def summarize(rows: List[Dict], categories: Dict[int, str]) -> Dict:
             "judge_accuracy": round(sum(r["judge"] for r in judged) / len(judged), 4) if judged else None,
             "f1": round(sum(r.get("f1", 0.0) for r in items) / len(items), 4) if items else None,
             "unjudged": len(items) - len(judged),
+            "empty_answers": sum(1 for r in items if not r.get("prediction")),
         }
 
     for cat, name in categories.items():

@@ -82,6 +82,12 @@ The user id in Studio is the conversation id, for example `conv-26`.
 
 The steps can also be run one at a time: `ingest`, `answer`, `judge`, `report`.
 
+## Repairing a finished run
+
+`python -m evals.locomo.run_locomo repair --run <run>` answers again every question whose saved answer is empty. It uses the saved hippomem context, so there is no new decode and no re-ingest. It then re-judges those questions and writes a new report. This costs cents.
+
+Empty answers happen when a reasoning model spends its whole token budget thinking. The answer calls now allow 2,000 tokens, and an empty reply is retried with double the budget.
+
 ## Troubleshooting
 
 - **Preflight says hippomem logged errors.** This usually means the model rejected hippomem's strict JSON-schema output. Try another `--model`, for example `openai/gpt-oss-120b`, `anthropic/claude-haiku-5.5` or `openai/gpt-5.6-luna`, and update `--price-in` and `--price-out` to match it.
