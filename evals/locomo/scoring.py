@@ -8,7 +8,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -133,6 +133,10 @@ class ChatClient:
         self.usage = Usage()
 
     def complete(self, system: str, user: str, max_tokens: int = 200) -> str:
+        return self.complete_full(system, user, max_tokens)[0]
+
+    def complete_full(self, system: str, user: str, max_tokens: int = 200) -> Tuple[str, Dict]:
+        """Returns (text, usage dict) for one call."""
         payload = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -156,9 +160,11 @@ class ChatClient:
                 data = r.json()
                 if "error" in data:
                     raise requests.HTTPError(str(data["error"])[:300])
-                self.usage.add(data.get("usage", {}) or {})
+                usage = data.get("usage", {}) or {}
+                self.usage.add(usage)
                 choices = data.get("choices") or [{}]
-                return (choices[0].get("message", {}).get("content") or "").strip()
+                text = (choices[0].get("message", {}).get("content") or "").strip()
+                return text, {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "cost")}
             except (requests.RequestException, ValueError) as e:
                 last_exc = e
                 if attempt < self.max_retries:

@@ -116,6 +116,7 @@ def make_memory(conv_dir: Path, args):
         enable_background_consolidation=False,
         enable_self_memory=not args.no_self_memory,
         inspector_ttl_days=0,  # keep every call log for token accounting
+        store_raw_llm_prompts=not args.no_raw_prompts,  # keep every prompt and response for later inspection
         llm_timeout=120.0,
     )
     return MemoryService(llm_api_key=api_key(), llm_base_url=args.base_url, config=config)
@@ -223,9 +224,10 @@ async def answer_hippomem(convs: List[ds.Conversation], rdir: Path, args, client
                 result = await memory.decode(conv.conv_id, q.question, session_id=f"qa-{q.qid}")
                 decode_ms = int((time.perf_counter() - t0) * 1000)
                 context = result.context or "(no memories found)"
+                usage: Dict = {}
                 try:
-                    pred = await loop.run_in_executor(
-                        pool, client.complete, scoring.ANSWER_SYSTEM,
+                    pred, usage = await loop.run_in_executor(
+                        pool, client.complete_full, scoring.ANSWER_SYSTEM,
                         scoring.ANSWER_USER.format(context=context, question=q.question),
                     )
                 except RuntimeError as e:
@@ -233,8 +235,11 @@ async def answer_hippomem(convs: List[ds.Conversation], rdir: Path, args, client
                     pred = ""
                 append_jsonl(out_path, {
                     "qid": q.qid, "conv_id": q.conv_id, "category": q.category, "question": q.question,
-                    "gold": q.answer, "prediction": pred, "context_chars": len(result.context or ""),
-                    "decode_ms": decode_ms, "mode": "hippomem",
+                    "gold": q.answer, "evidence": q.evidence, "prediction": pred,
+                    "context": result.context or "", "context_chars": len(result.context or ""),
+                    "decode_reasoning": result.reasoning, "used_engram_ids": result.used_engram_ids,
+                    "used_entity_ids": result.used_entity_ids, "decode_turn_id": result.turn_id,
+                    "decode_ms": decode_ms, "answer_usage": usage, "mode": "hippomem",
                 })
 
         t0 = time.time()
@@ -257,14 +262,16 @@ def answer_full_context(convs: List[ds.Conversation], rdir: Path, args, client: 
 
     def one(job):
         q, text = job
+        usage: Dict = {}
         try:
-            pred = client.complete(scoring.FULL_CONTEXT_SYSTEM,
-                                   scoring.FULL_CONTEXT_USER.format(context=text, question=q.question))
+            pred, usage = client.complete_full(scoring.FULL_CONTEXT_SYSTEM,
+                                               scoring.FULL_CONTEXT_USER.format(context=text, question=q.question))
         except RuntimeError as e:
             log.error("full-context answer failed for %s: %s", q.qid, e)
             pred = ""
         return {"qid": q.qid, "conv_id": q.conv_id, "category": q.category, "question": q.question,
-                "gold": q.answer, "prediction": pred, "context_chars": len(text), "mode": "full-context"}
+                "gold": q.answer, "evidence": q.evidence, "prediction": pred, "context_chars": len(text),
+                "answer_usage": usage, "mode": "full-context"}
 
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -283,17 +290,18 @@ def judge(rdir: Path, mode: str, args, client: scoring.ChatClient) -> None:
     todo = [a for a in answers if a["qid"] not in done]
 
     def one(a):
-        verdict = None
+        verdict, raw, usage = None, "", {}
         if a["prediction"]:
             try:
-                raw = client.complete(scoring.JUDGE_SYSTEM, scoring.JUDGE_USER.format(
+                raw, usage = client.complete_full(scoring.JUDGE_SYSTEM, scoring.JUDGE_USER.format(
                     question=a["question"], gold=a["gold"], generated=a["prediction"]), max_tokens=150)
                 verdict = scoring.parse_judge(raw)
             except RuntimeError as e:
                 log.error("judge failed for %s: %s", a["qid"], e)
         else:
-            verdict = False
-        return {**a, "judge": verdict, "f1": round(scoring.token_f1(a["prediction"], a["gold"]), 4)}
+            verdict, raw = False, "(empty prediction)"
+        return {**a, "judge": verdict, "judge_raw": raw, "judge_usage": usage,
+                "f1": round(scoring.token_f1(a["prediction"], a["gold"]), 4)}
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for row in pool.map(one, todo):
@@ -524,6 +532,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--max-questions", type=int, default=None, help="Only the first N questions per conversation")
         sp.add_argument("--no-consolidate", action="store_true")
         sp.add_argument("--no-self-memory", action="store_true")
+        sp.add_argument("--no-raw-prompts", action="store_true",
+                        help="Don't keep hippomem's full prompts and responses in the run's databases")
         sp.add_argument("--skip-full-context", action="store_true", help="Skip the full-context baseline")
         sp.add_argument("--price-in", type=float, default=DEFAULT_PRICE_IN, help="USD per 1M input tokens")
         sp.add_argument("--price-out", type=float, default=DEFAULT_PRICE_OUT, help="USD per 1M output tokens")

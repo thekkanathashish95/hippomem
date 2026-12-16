@@ -32,6 +32,32 @@ caffeinate -i python -m evals.locomo.run_locomo run --run full-deepseek --convs 
 3. **Judge.** A separate judge model marks each answer CORRECT or WRONG. The judge is generous on wording and strict on facts, close to the Mem0 LoCoMo judge. Token F1 is computed too, to compare with older runs.
 4. **Report.** `report.md` has accuracy per category for hippomem and for full context, and tokens and cost per stage. hippomem's own calls are read from its call log, which the harness keeps (`inspector_ttl_days=0`).
 
+## What is saved
+
+Everything is kept in `evals/locomo/runs/<run>/`, so nothing needs to be re-run to look at the results again.
+
+| File | Contents |
+|---|---|
+| `answers_hippomem.jsonl` | One line per question: question, gold answer, evidence turn ids, hippomem's full retrieved context, decode reasoning, memory ids used, the answer, decode latency, answer tokens |
+| `answers_full-context.jsonl` | Same for the full-context baseline |
+| `judged_<mode>.jsonl` | The answer lines plus the judge's verdict, its raw reply, its tokens, and F1 |
+| `<conv>/hippomem.db` and `<conv>/vectors/` | The full memory store built for each conversation, including every hippomem LLM call with its prompt, response, tokens, cost and latency |
+| `<conv>/progress.json` | Ingest progress and time taken |
+| `report.md`, `report.json` | Scores per category, tokens and cost per stage |
+| `client_usage.json`, `errors.json`, `config.json` | Answer and judge token totals, any hippomem errors, and the settings used |
+
+Use `--no-raw-prompts` to skip saving hippomem's prompts if disk space matters. Without it, expect roughly 50 MB for a smoke run and 300 MB for a full run.
+
+To browse a conversation's memories in Studio:
+
+```bash
+DB_URL=sqlite:///evals/locomo/runs/smoke-deepseek/conv-26/hippomem.db \
+VECTOR_DIR=evals/locomo/runs/smoke-deepseek/conv-26/vectors \
+LLM_API_KEY=$OPENROUTER_API_KEY hippomem serve
+```
+
+The user id in Studio is the conversation id, for example `conv-26`.
+
 ## Choices that affect the score
 
 - **Dates.** hippomem stamps memories with the wall clock and has no way to take a past timestamp, so every message is prefixed with its session date, for example `[1:56 pm on 8 May, 2023] Caroline: ...`. Recency decay still runs on wall-clock time, so a year of chat ingested in an hour decays differently from real use.

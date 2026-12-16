@@ -95,14 +95,16 @@ def test_end_to_end_offline(tmp_path, monkeypatch):
     emb.embed_batch.side_effect = lambda texts, **k: [[0.1] * 1536 for _ in texts]
 
     def fake_complete(self, system, user, max_tokens=200):
-        self.usage.add({"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.0001})
+        usage = {"prompt_tokens": 100, "completion_tokens": 5, "cost": 0.0001}
+        self.usage.add(usage)
         if system == scoring.JUDGE_SYSTEM:
-            return '{"label": "CORRECT"}' if "Rex" in user.split("Generated answer:")[1] else '{"label": "WRONG"}'
-        return "Rex"
+            ok = "Rex" in user.split("Generated answer:")[1]
+            return ('{"label": "CORRECT"}' if ok else '{"label": "WRONG"}'), usage
+        return "Rex", usage
 
     with patch("hippomem.service.LLMService", return_value=llm), \
          patch("hippomem.service.EmbeddingService", return_value=emb), \
-         patch.object(scoring.ChatClient, "complete", fake_complete):
+         patch.object(scoring.ChatClient, "complete_full", fake_complete):
         rc = run_locomo.main(["run", "--run", "t", "--convs", "conv-x", "--workers", "2"])
     assert rc == 0
     rdir = tmp_path / "runs" / "t"
@@ -110,6 +112,11 @@ def test_end_to_end_offline(tmp_path, monkeypatch):
     judged = run_locomo.read_jsonl(rdir / "judged_hippomem.jsonl")
     assert len(judged) == 2
     assert {r["judge"] for r in judged} == {True}
+    # Everything needed to inspect a question later is saved with it.
+    row = judged[0]
+    assert "beagle called Rex" in row["context"]
+    assert row["judge_raw"] and row["answer_usage"]["prompt_tokens"] == 100
+    assert "used_engram_ids" in row and "decode_reasoning" in row
     assert len(run_locomo.read_jsonl(rdir / "judged_full-context.jsonl")) == 2
     report = (rdir / "report.md").read_text()
     assert "single-hop" in report and "temporal" in report and "**overall**" in report
@@ -117,6 +124,6 @@ def test_end_to_end_offline(tmp_path, monkeypatch):
     # A second run resumes: nothing is re-ingested or re-answered.
     with patch("hippomem.service.LLMService", return_value=llm), \
          patch("hippomem.service.EmbeddingService", return_value=emb), \
-         patch.object(scoring.ChatClient, "complete", fake_complete):
+         patch.object(scoring.ChatClient, "complete_full", fake_complete):
         run_locomo.main(["run", "--run", "t", "--convs", "conv-x"])
     assert len(run_locomo.read_jsonl(rdir / "answers_hippomem.jsonl")) == 2
