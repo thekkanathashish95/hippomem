@@ -167,6 +167,17 @@ for episode in result.episodes:
 
 `retrieve()` is independent of the decode/encode loop — you can call it at any time without affecting normal memory operation.
 
+### Event dates
+
+Memory statements are dated with the time of the turn, so questions like "when did I start the FastAPI project?" can be answered. When importing past conversations, pass the time each turn happened:
+
+```python
+result = await memory.decode(user_id, message, timestamp=sent_at)
+await memory.encode(user_id, message, response, decode_result=result, timestamp=sent_at)
+```
+
+`timestamp` accepts a `datetime` or an ISO 8601 string and defaults to now.
+
 ---
 
 ## Configuration

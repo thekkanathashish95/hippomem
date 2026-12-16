@@ -136,7 +136,8 @@ async def ingest_conversation(conv: ds.Conversation, rdir: Path, args) -> Dict:
     progress_path = conv_dir / "progress.json"
     conv_dir.mkdir(parents=True, exist_ok=True)
     progress = read_json(progress_path, {"pairs_done": 0, "consolidated": False})
-    pairs = ds.build_pairs(conv)
+    pairs = ds.build_pairs(conv, date_in_text=args.date_mode in ("text", "both"))
+    use_ts = args.date_mode in ("param", "both")
     if args.max_pairs:
         pairs = pairs[: args.max_pairs]
     total = len(pairs)
@@ -160,10 +161,12 @@ async def ingest_conversation(conv: ds.Conversation, rdir: Path, args) -> Dict:
                 if p.session_index == pair.session_index
             ][-20:]
             # decode first: without a decode result, encode always takes the cold-start path.
+            ts = pair.timestamp if use_ts else None
             result = await memory.decode(user_id, pair.user_message, session_id=session_id,
-                                         conversation_history=history)
+                                         conversation_history=history, timestamp=ts)
             await memory.encode(user_id, pair.user_message, pair.assistant_response,
-                                decode_result=result, session_id=session_id, conversation_history=history)
+                                decode_result=result, session_id=session_id, conversation_history=history,
+                                timestamp=ts)
             progress["pairs_done"] = i + 1
             write_json(progress_path, progress)
             done = i + 1 - start
@@ -217,11 +220,13 @@ async def answer_hippomem(convs: List[ds.Conversation], rdir: Path, args, client
         memory = make_memory(rdir / conv.conv_id, args)
         await memory.setup()
         sem = asyncio.Semaphore(args.workers)
+        # Questions are asked after the last session, so "today" is that session's date.
+        q_ts = ds.last_session_date(conv) if args.date_mode in ("param", "both") else None
 
         async def one(q: ds.Question):
             async with sem:
                 t0 = time.perf_counter()
-                result = await memory.decode(conv.conv_id, q.question, session_id=f"qa-{q.qid}")
+                result = await memory.decode(conv.conv_id, q.question, session_id=f"qa-{q.qid}", timestamp=q_ts)
                 decode_ms = int((time.perf_counter() - t0) * 1000)
                 context = result.context or "(no memories found)"
                 usage: Dict = {}
@@ -404,7 +409,8 @@ def report(rdir: Path, args) -> str:
     cfg = read_json(rdir / "config.json", {})
     if cfg:
         lines += [f"Memory model `{cfg.get('model')}`, answer model `{cfg.get('answer_model')}`, "
-                  f"judge `{cfg.get('judge_model')}`, conversations: {cfg.get('convs')}.", ""]
+                  f"judge `{cfg.get('judge_model')}`, dates passed as `{cfg.get('date_mode', 'text')}`, "
+                  f"conversations: {cfg.get('convs')}.", ""]
     summary = {}
     header = "| Category | Questions | " + " | ".join(f"{m} judge | {m} F1" for m in ("hippomem", "full-context")) + " |"
     lines += [header, "|" + "---|" * (2 + 4)]
@@ -519,9 +525,11 @@ async def preflight(args) -> int:
             t0 = time.time()
             history = []
             for pair in ds.build_pairs(conv)[:3]:
-                r = await memory.decode(conv.conv_id, pair.user_message, session_id="s1", conversation_history=history)
+                r = await memory.decode(conv.conv_id, pair.user_message, session_id="s1",
+                                        conversation_history=history, timestamp=pair.timestamp)
                 await memory.encode(conv.conv_id, pair.user_message, pair.assistant_response,
-                                    decode_result=r, session_id="s1", conversation_history=history)
+                                    decode_result=r, session_id="s1", conversation_history=history,
+                                    timestamp=pair.timestamp)
                 history.append((pair.user_message, pair.assistant_response))
             per_pair = (time.time() - t0) / 3
             q = await memory.decode(conv.conv_id, "What did Caroline talk about?", session_id="qa-check")
@@ -593,6 +601,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--no-self-memory", action="store_true")
         sp.add_argument("--no-raw-prompts", action="store_true",
                         help="Don't keep hippomem's full prompts and responses in the run's databases")
+        sp.add_argument("--date-mode", choices=("param", "text", "both"), default="param",
+                        help="How session dates reach hippomem: the encode/decode timestamp (param), "
+                             "a prefix in the message text (text, the old behaviour), or both")
         sp.add_argument("--skip-full-context", action="store_true", help="Skip the full-context baseline")
         sp.add_argument("--price-in", type=float, default=DEFAULT_PRICE_IN, help="USD per 1M input tokens")
         sp.add_argument("--price-out", type=float, default=DEFAULT_PRICE_OUT, help="USD per 1M output tokens")
@@ -618,7 +629,7 @@ async def main_async(args) -> int:
     if args.command in ("repair", "judge", "report") and cfg.get("convs"):
         args.convs = ",".join(cfg["convs"])  # follow-up steps reuse the run's own conversations
     convs = load_conversations(args.convs)
-    cfg.update({"model": args.model, "answer_model": args.answer_model or args.model,
+    cfg.update({"date_mode": args.date_mode, "model": args.model, "answer_model": args.answer_model or args.model,
                 "judge_model": args.judge_model, "embedding_model": args.embedding_model,
                 "convs": [c.conv_id for c in convs], "categories": args.categories})
     write_json(rdir / "config.json", cfg)

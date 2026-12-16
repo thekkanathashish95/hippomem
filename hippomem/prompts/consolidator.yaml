@@ -69,10 +69,12 @@ operations:
          - Supersede: if a new fact replaces an old one (e.g., new role, new location), keep only the new one.
          - Order: relationship-defining facts first — how the user knows this entity, what role the entity plays in the user's life. Intrinsic properties (location, size, industry) come after.
          - If the merged fact list would exceed 10–12 items, prioritize the most relationship-relevant and defining facts and omit or compress the rest.
+         - Keep dates: facts may start with the date they were recorded, like [8 May 2023]. Keep that prefix on
+           every merged fact, and keep the date of each event inside the text when you merge facts from different dates.
 
       2. summary_text: 2–4 sentence biography in third person.
          - Lead with the entity's relationship to the user — that is always the most important fact.
-         - Factual, no speculation.
+         - Factual, no speculation. Mention when key events happened if the facts give dates.
          - Example: "Alice Chen is the user's primary collaborator and team lead at Acme Corp, working together on Project Phoenix. She became team lead in Q1 2026 and has been a key decision-making partner."
 
       The reader of this profile is an AI that needs to understand WHY this entity matters to the user — not just what the entity is.
@@ -120,6 +122,9 @@ operations:
         keep only the current state. Do not keep both sides of a reversal.
       - Compress: merge closely related statements into one where meaning is fully preserved.
       - Preserve chronological meaning: the order should reflect how the episode evolved.
+      - Keep dates: statements may start with the date they were recorded, like [8 May 2023]. Keep that
+        prefix on every merged statement. When you merge statements from different dates, keep the date of
+        each fact inside the text (e.g. "[8 May 2023] Adopted Rex; started obedience classes on 20 June 2023").
       - Cap at 8–10 items. If more, compress the oldest/least-significant ones.
 
       Return valid JSON only. No explanations.

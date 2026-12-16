@@ -5,6 +5,7 @@ Prompts loaded from hippomem/prompts/entity.yaml.
 import logging
 from typing import List
 
+from hippomem import temporal
 from hippomem.infra.llm import LLMService
 from hippomem.prompts import get_entity_prompts
 from hippomem.memory.entity.schemas import EntityExtractionResult, DisambiguationResult
@@ -32,19 +33,22 @@ class EntityLLMOps:
             user_message=user_message,
             agent_response=agent_response,
             hint_block=hint_block,
-        )
+        ) + temporal.prompt_note()
         messages = [
             {"role": "system", "content": prompts["system"]},
             {"role": "user", "content": user_content},
         ]
         try:
-            return self.llm.chat_structured(
+            result = self.llm.chat_structured(
                 messages=messages,
                 response_model=EntityExtractionResult,
                 temperature=0.1,
                 max_tokens=4000,
                 op="extract_entities",
             )
+            for entity in result.entities:
+                entity.facts = temporal.stamp_all(entity.facts)
+            return result
         except Exception as e:
             logger.error("Entity extraction LLM call failed: %s", e)
             return EntityExtractionResult(entities=[])

@@ -9,6 +9,7 @@ import json
 import re
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -76,6 +77,7 @@ class Pair:
     session_index: int
     user_message: str
     assistant_response: str
+    timestamp: Optional[datetime] = None
 
 
 def download(dest: Path) -> Path:
@@ -160,13 +162,29 @@ def select(conversations: List[Conversation], spec: str) -> List[Conversation]:
     return [by_id[w] for w in wanted]
 
 
-def format_turn(turn: Turn, date_time: str) -> str:
-    """hippomem stamps memories with wall-clock time, so the session date goes into the text."""
-    prefix = f"[{date_time}] " if date_time else ""
+def parse_date(date_time: str) -> Optional[datetime]:
+    """'1:56 pm on 8 May, 2023' -> datetime(2023, 5, 8, 13, 56). None if unparseable."""
+    text = " ".join((date_time or "").replace(",", " ").split())
+    for fmt in ("%I:%M %p on %d %B %Y", "%I:%M%p on %d %B %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def format_turn(turn: Turn, date_time: str, date_in_text: bool = False) -> str:
+    """Speaker name always goes in the text; the session date only if date_in_text."""
+    prefix = f"[{date_time}] " if date_in_text and date_time else ""
     return f"{prefix}{turn.speaker}: {turn.text}"
 
 
-def build_pairs(conv: Conversation) -> List[Pair]:
+def last_session_date(conv: Conversation) -> Optional[datetime]:
+    dates = [d for d in (parse_date(s.date_time) for s in conv.sessions) if d]
+    return max(dates) if dates else None
+
+
+def build_pairs(conv: Conversation, date_in_text: bool = False) -> List[Pair]:
     """Pair consecutive turns inside each session as (user, assistant).
 
     LoCoMo is two people talking, hippomem expects a user and an assistant, so the
@@ -175,11 +193,12 @@ def build_pairs(conv: Conversation) -> List[Pair]:
     """
     pairs: List[Pair] = []
     for session in conv.sessions:
-        lines = [format_turn(t, session.date_time) for t in session.turns]
+        lines = [format_turn(t, session.date_time, date_in_text) for t in session.turns]
+        ts = parse_date(session.date_time)
         for i in range(0, len(lines), 2):
             user = lines[i]
             reply = lines[i + 1] if i + 1 < len(lines) else NO_REPLY
-            pairs.append(Pair(session_index=session.index, user_message=user, assistant_response=reply))
+            pairs.append(Pair(session_index=session.index, user_message=user, assistant_response=reply, timestamp=ts))
     return pairs
 
 

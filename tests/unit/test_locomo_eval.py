@@ -1,5 +1,6 @@
 """Offline tests for the LoCoMo harness in evals/locomo (no network, no API key)."""
 import json
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -41,7 +42,12 @@ def test_parse_and_pairs():
     pairs = ds.build_pairs(conv)
     # session 1 has 3 turns -> 2 pairs (last one padded), session 2 -> 1 pair
     assert len(pairs) == 3
-    assert pairs[0].user_message == "[1:56 pm on 8 May, 2023] Ann: I adopted a dog called Rex."
+    assert pairs[0].user_message == "Ann: I adopted a dog called Rex."
+    assert pairs[0].timestamp == datetime(2023, 5, 8, 13, 56)
+    assert pairs[2].timestamp == datetime(2023, 6, 20, 10, 0)
+    assert ds.last_session_date(conv) == datetime(2023, 6, 20, 10, 0)
+    texted = ds.build_pairs(conv, date_in_text=True)
+    assert texted[0].user_message == "[1:56 pm on 8 May, 2023] Ann: I adopted a dog called Rex."
     assert "[shares a photo: a dog on a sofa]" in pairs[0].assistant_response
     assert pairs[1].assistant_response == ds.NO_REPLY
     assert pairs[2].session_index == 2

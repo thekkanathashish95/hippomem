@@ -60,7 +60,7 @@ The user id in Studio is the conversation id, for example `conv-26`.
 
 ## Choices that affect the score
 
-- **Dates.** hippomem stamps memories with the wall clock and has no way to take a past timestamp, so every message is prefixed with its session date, for example `[1:56 pm on 8 May, 2023] Caroline: ...`. Recency decay still runs on wall-clock time, so a year of chat ingested in an hour decays differently from real use.
+- **Dates.** By default (`--date-mode param`) each turn's session date is passed as the `timestamp` of `decode()` and `encode()`, so hippomem dates the memories it writes. Questions are asked as of the last session's date. `--date-mode text` reproduces the first smoke run, where the date was only a prefix in the message text, and `both` does both. Recency decay still runs on wall-clock time, so a year of chat ingested in an hour decays differently from real use.
 - **Two speakers.** LoCoMo is two people talking, and hippomem expects a user and an assistant. The first turn of each pair plays the user and the second plays the assistant. Names stay in the text. Self memory is built for whoever is in the user slot, so it mixes both people. Use `--no-self-memory` to compare.
 - **Photos.** Photo turns carry their caption as text: `[shares a photo: ...]`.
 - **Categories.** Categories 1 to 4 run by default: 1 multi-hop (282), 2 temporal (321), 3 open-domain (96) and 4 single-hop (841). Category 5 (adversarial, 446) is skipped, as in most published results. The numbering follows the Mem0 evaluation, and several papers label these categories differently.

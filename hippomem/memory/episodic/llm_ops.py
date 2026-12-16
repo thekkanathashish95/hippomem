@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Tuple, Optional
 
+from hippomem import temporal
 from hippomem.infra.llm import LLMService
 from hippomem.prompts import get_encoder_prompts
 
@@ -75,7 +76,7 @@ class EpisodicLLMOps:
             agent_response=agent_response,
             memory_section=memory_section,
             recent_turns=recent_turns,
-        )
+        ) + temporal.prompt_note()
         input_messages = [
             {"role": "system", "content": prompts["system"]},
             {"role": "user", "content": user_content},
@@ -89,6 +90,9 @@ class EpisodicLLMOps:
                 op="extract_event_update",
             )
             updates_list = [u.model_dump() for u in result.updates]
+            for u in updates_list:
+                if u.get("update"):
+                    u["update"] = temporal.stamp(u["update"])
             fallback = {"add_update": False, "update": None, "refined_core_intent": None}
             while len(updates_list) < len(events):
                 updates_list.append(fallback)
@@ -209,7 +213,7 @@ class EpisodicLLMOps:
             agent_response=agent_response,
             recent_turns=recent_turns,
             drift_context_block=drift_context_block,
-        )
+        ) + temporal.prompt_note()
         input_messages = [
             {"role": "system", "content": prompts["system"]},
             {"role": "user", "content": user_content},
@@ -224,9 +228,10 @@ class EpisodicLLMOps:
             )
             now_iso = datetime.now(timezone.utc).isoformat()
             updates = result.updates or []
+            updates = updates if isinstance(updates, list) else [updates] if updates else []
             return {
                 "core_intent": result.core_intent or "New conversation topic",
-                "updates": updates if isinstance(updates, list) else [updates] if updates else [],
+                "updates": temporal.stamp_all(updates),
                 "relevance_score": 1.0,
                 "reinforcement_count": 0,
                 "created_at": now_iso,
@@ -238,7 +243,7 @@ class EpisodicLLMOps:
             now_iso = datetime.now(timezone.utc).isoformat()
             return {
                 "core_intent": f"Discussion about: {user_message[:50]}...",
-                "updates": [user_message[:100]] if user_message else [],
+                "updates": temporal.stamp_all([user_message[:100]]) if user_message else [],
                 "relevance_score": 1.0,
                 "reinforcement_count": 0,
                 "created_at": now_iso,
@@ -265,7 +270,7 @@ class EpisodicLLMOps:
             recent_turns=recent_turns,
             user_message=user_message,
             agent_response=agent_response,
-        )
+        ) + temporal.prompt_note()
         input_messages = [
             {"role": "system", "content": prompts["system"]},
             {"role": "user", "content": user_content},
@@ -279,7 +284,7 @@ class EpisodicLLMOps:
                 op="maybe_append_to_ets",
             )
             if result.store and result.trace_summary and isinstance(result.trace_summary, str) and result.trace_summary.strip():
-                return True, result.trace_summary.strip()
+                return True, temporal.stamp(result.trace_summary.strip())
             return False, None
         except Exception as e:
             logger.error("Error in maybe_append_to_ets: %s", e)
