@@ -4,6 +4,17 @@ All notable changes to hippomem are documented here.
 
 ---
 
+## [Unreleased]
+
+### Added
+- Event dates. `decode()` and `encode()` take an optional `timestamp` (a datetime or an ISO 8601 string). Every memory statement written during `encode()` (episode updates, ephemeral traces, entity facts) is prefixed with the turn's date, for example `[8 May 2023] Adopted a beagle called Rex`. The encoder is told to turn relative times ("last week") into absolute dates. The synthesizer is given today's date and told to keep dates in the context it returns, and consolidation keeps them when merging. Without a timestamp the current time is used, so live apps get dated memories too. Pass `timestamp` when importing past conversations.
+- `evals/locomo`: a LoCoMo benchmark harness with a full-context baseline. See `evals/locomo/README.md`.
+
+### Changed
+- Memory statements written from now on carry a date prefix. Statements stored by earlier versions have none.
+
+---
+
 ## [0.4.0] - 2026-09-05
 
 Trust-foundation release. The daemon is no longer an open localhost API by default once you set a token.

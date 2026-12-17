@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from sqlalchemy.orm import Session
 
+from hippomem import temporal
 from hippomem.config import MemoryConfig
 from hippomem.db.base import Base
 from hippomem.db.session import create_db_engine, create_session_factory, get_db_session
@@ -324,6 +325,7 @@ class MemoryService:
         conversation_history: Optional[List[Tuple[str, str]]] = None,
         on_step: Optional[Callable[[str], None]] = None,
         turn_id: Optional[str] = None,
+        timestamp: temporal.TimestampLike = None,
     ) -> DecodeResult:
         """
         Pre-inference: retrieve and synthesize relevant memory context.
@@ -339,6 +341,8 @@ class MemoryService:
                 decode phase begins. Called from the thread-pool executor; use
                 loop.call_soon_threadsafe if you need to bridge to async code.
             turn_id: Optional pre-generated turn UUID. If omitted one is generated internally.
+            timestamp: When this message is sent (datetime or ISO 8601 string). Shown to the
+                synthesizer as today's date. Defaults to now.
 
         Returns:
             DecodeResult with .context (pass to LLM) and internal state for encode().
@@ -349,11 +353,24 @@ class MemoryService:
         result = await loop.run_in_executor(
             None,
             self._decode_sync,
-            user_id, session_id, message, history, on_step, turn_id,
+            user_id, session_id, message, history, on_step, turn_id, timestamp,
         )
         return result
 
     def _decode_sync(
+        self,
+        user_id: str,
+        session_id: Optional[str],
+        message: str,
+        conversation_history: List[Tuple[str, str]],
+        on_step: Optional[Callable[[str], None]] = None,
+        turn_id: Optional[str] = None,
+        timestamp: temporal.TimestampLike = None,
+    ) -> DecodeResult:
+        with temporal.turn_time(timestamp):
+            return self._decode_sync_inner(user_id, session_id, message, conversation_history, on_step, turn_id)
+
+    def _decode_sync_inner(
         self,
         user_id: str,
         session_id: Optional[str],
@@ -502,6 +519,7 @@ class MemoryService:
         session_id: Optional[str] = None,
         conversation_history: Optional[List[Tuple[str, str]]] = None,
         on_step: Optional[Callable[[str], None]] = None,
+        timestamp: temporal.TimestampLike = None,
     ) -> str:
         """
         Post-inference: update memory with the completed turn.
@@ -521,6 +539,10 @@ class MemoryService:
             on_step: Optional callback called with a human-readable step label as each
                 encode phase begins. Called from the thread-pool executor; use
                 loop.call_soon_threadsafe if you need to bridge to async code.
+            timestamp: When this turn happened (datetime or ISO 8601 string). Memory statements
+                written for this turn are prefixed with its date, e.g. "[8 May 2023] ...", and
+                relative times are resolved against it. Defaults to now. Pass it when importing
+                past conversations.
 
         Returns:
             turn_id: UUID linking this encode to its corresponding decode row.
@@ -546,6 +568,7 @@ class MemoryService:
             turn_id=turn_id, used_engram_ids=used_engram_ids,
             used_entity_ids=used_entity_ids,
             on_step=on_step,
+            timestamp=timestamp,
         )
         return turn_id
 
@@ -561,6 +584,7 @@ class MemoryService:
         used_engram_ids: Optional[List[str]] = None,
         used_entity_ids: Optional[List[str]] = None,
         on_step: Optional[Callable[[str], None]] = None,
+        timestamp: temporal.TimestampLike = None,
     ) -> None:
         history = (conversation_history + [(user_message, assistant_response)])[
             -self.config.updater_history_turns:
@@ -577,7 +601,7 @@ class MemoryService:
                 self._encode_sync,
                 user_id, session_id, history,
                 used_engram_ids, reasoning, synthesized_context,
-                used_entity_ids, turn_id, on_step,
+                used_entity_ids, turn_id, on_step, timestamp,
             )
         except Exception as e:
             logger.error("encode() failed for user %s: %s", user_id, e)
@@ -593,8 +617,9 @@ class MemoryService:
         used_entity_ids: List[str],
         turn_id: str = "",
         on_step: Optional[Callable[[str], None]] = None,
+        timestamp: temporal.TimestampLike = None,
     ) -> None:
-        with self._lock_for_user(user_id):
+        with self._lock_for_user(user_id), temporal.turn_time(timestamp):
             self._encode_sync_unlocked(
                 user_id, session_id, conversation_history, used_engram_ids,
                 reasoning, synthesized_context, used_entity_ids, turn_id, on_step,

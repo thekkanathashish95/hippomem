@@ -32,6 +32,7 @@ operations:
       - Be concise and information-dense (4–8 lines maximum)
       - Combine information across events when appropriate
       - Describe ongoing intents, decisions, constraints, and unresolved states
+      - Keep dates. Memory statements start with the date they were recorded, like [8 May 2023]. For every fact you use, say when it happened (for example "On 8 May 2023 the user adopted a dog"), and keep any absolute dates or periods the statement itself mentions. If today's date is given, you may also say how long ago it was.
 
       The synthesized context MUST NOT:
       - Mention memory systems, events, scores, or internal mechanics

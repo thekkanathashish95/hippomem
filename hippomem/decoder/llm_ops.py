@@ -6,6 +6,8 @@ Prompts loaded from hippomem/prompts/decoder.yaml.
 import logging
 from typing import Dict, Any, List, Optional
 
+from hippomem import temporal
+
 from hippomem.infra.llm import LLMService
 from hippomem.prompts import get_decoder_prompts
 from hippomem.decoder.schemas import ContinuationResult, SynthesisResponse
@@ -160,6 +162,9 @@ class DecoderLLMOps:
         self_profile_block = ""
         if self_profile:
             self_profile_block = f"**User Identity Profile:**\n{self_profile}\n\n---\n\n"
+        today = temporal.label()
+        if today:
+            self_profile_block = f"**Today's date:** {today}\n\n" + self_profile_block
         return prompts["user_template"].format(
             user_message=user_message,
             events_block=events_block,

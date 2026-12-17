@@ -55,7 +55,10 @@ node_modules/
 
 # Internal planning docs and evals
 internal_docs/
-evals/
+evals/*
+# ...except the public LoCoMo harness (its data/ and runs/ stay ignored)
+!evals/__init__.py
+!evals/locomo/
 
 # Demo runtime artifacts
 examples/demo_vectors/
