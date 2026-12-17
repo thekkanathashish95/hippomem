@@ -30,6 +30,11 @@ def test_stamp_and_label():
     assert temporal.current() is None
 
 
+def test_unstamped():
+    assert temporal.unstamped("[8 May 2023] Beagle") == "Beagle"
+    assert temporal.unstamped("Beagle") == "Beagle"
+
+
 def test_turn_time_defaults_to_now_and_accepts_iso():
     with temporal.turn_time(None) as ts:
         assert ts.tzinfo is not None

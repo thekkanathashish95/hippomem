@@ -11,6 +11,7 @@ from typing import Callable, Dict, Any, List, Optional, Set, Tuple, TYPE_CHECKIN
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
+from hippomem import temporal
 from hippomem.models.working_state import WorkingState
 from hippomem.models.engram import Engram, EngramKind
 from hippomem.models.engram_link import EngramLink, LinkKind
@@ -841,7 +842,14 @@ class MemoryEncoder:
         existing_consolidated = list(row.updates or [])
         existing_pending = list(row.pending_facts or [])
         all_known = existing_consolidated + existing_pending
-        new_facts = [f for f in extracted.facts if f not in all_known]
+        # Compare without date prefixes: the same fact told again on a later day is not new.
+        known = {temporal.unstamped(f).lower() for f in all_known}
+        new_facts = []
+        for f in extracted.facts:
+            key = temporal.unstamped(f).lower()
+            if key and key not in known:
+                known.add(key)
+                new_facts.append(f)
         row.reinforcement_count = (row.reinforcement_count or 0) + 1
         re_embedded = False
         if new_facts:

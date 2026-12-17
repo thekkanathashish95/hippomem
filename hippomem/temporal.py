@@ -60,6 +60,11 @@ def is_stamped(text: str) -> bool:
     return bool(_STAMP.match(text or ""))
 
 
+def unstamped(text: str) -> str:
+    """Text without its leading date prefix, for comparing facts recorded on different days."""
+    return _STAMP.sub("", text or "", count=1).strip()
+
+
 def stamp(text: Optional[str]) -> Optional[str]:
     """Prefix text with the turn date, '[8 May 2023] ...', unless it already has one."""
     if not text or not text.strip():
