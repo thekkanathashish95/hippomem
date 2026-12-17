@@ -629,9 +629,17 @@ async def main_async(args) -> int:
     if args.command in ("repair", "judge", "report") and cfg.get("convs"):
         args.convs = ",".join(cfg["convs"])  # follow-up steps reuse the run's own conversations
     convs = load_conversations(args.convs)
-    cfg.update({"date_mode": args.date_mode, "model": args.model, "answer_model": args.answer_model or args.model,
+    settings = {"date_mode": args.date_mode, "model": args.model, "answer_model": args.answer_model or args.model,
                 "judge_model": args.judge_model, "embedding_model": args.embedding_model,
-                "convs": [c.conv_id for c in convs], "categories": args.categories})
+                "convs": [c.conv_id for c in convs], "categories": args.categories}
+    if args.command in ("run", "ingest"):
+        cfg.update(settings)
+    else:
+        # Follow-up steps don't change how the memories were built; keep what the run recorded.
+        # Runs made before date_mode existed put dates in the message text.
+        cfg.setdefault("date_mode", "text")
+        for k, v in settings.items():
+            cfg.setdefault(k, v)
     write_json(rdir / "config.json", cfg)
 
     steps = {"run": ["ingest", "answer", "judge", "report"],
